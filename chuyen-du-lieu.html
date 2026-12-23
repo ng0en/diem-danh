@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chuyển dữ liệu điểm danh</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--ink:#1b1f24;--muted:#6a7380;--line:#e2e5ea;--acc:#1f6feb;--ok:#1a7f37;--err:#cf222e}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1216;--card:#181c22;--ink:#e7eaee;--muted:#9aa3ae;--line:#2a3039;--acc:#4c8dff;--ok:#56d37a;--err:#ff7b7b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:640px;margin:32px auto;padding:0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:14px}
+h1{font-size:22px;margin:0 0 6px}h2{font-size:16px;margin:0 0 8px}
+p{margin:6px 0}.muted{color:var(--muted)}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:10px 16px;background:var(--acc);color:#fff;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+.st{font-weight:600}.ok{color:var(--ok)}.err{color:var(--err)}
+#log{font:13px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;max-height:320px;overflow:auto;background:var(--bg);border-radius:10px;padding:10px;margin-top:10px}
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1>Chuyển dữ liệu điểm danh</h1>
+    <p class="muted">Sao chép toàn bộ lớp, buổi học và lượt điểm danh từ project phong-thi sang project riêng của điểm danh. Dữ liệu ở project cũ được giữ nguyên, không bị xóa.</p>
+  </div>
+  <div class="card">
+    <h2>1. Đăng nhập project cũ (phong-thi)</h2>
+    <p class="st" id="s-old">Chưa đăng nhập</p>
+    <button id="b-old">Đăng nhập Google</button>
+  </div>
+  <div class="card">
+    <h2>2. Đăng nhập project mới (điểm danh)</h2>
+    <p class="st" id="s-new">Chưa đăng nhập</p>
+    <button id="b-new">Đăng nhập Google</button>
+  </div>
+  <div class="card">
+    <h2>3. Chuyển dữ liệu</h2>
+    <p class="muted">Chạy lại nhiều lần cũng không sao: dữ liệu giữ nguyên mã, lần sau chỉ ghi đè bản giống hệt.</p>
+    <button id="b-go" disabled>Bắt đầu chuyển</button>
+    <div id="log" class="muted">Chưa chạy.</div>
+  </div>
+</main>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+const TEACHER_EMAIL = "bn.nguyenbinhnguyen@gmail.com";
+
+// Project CŨ — phong-thi (đã điền sẵn)
+const OLD_CONFIG = {
+  apiKey: "AIzaSyCAfLudsIG9CJPar67ZXoxv-TIBTqrzu1A",
+  authDomain: "phong-thi-97252.firebaseapp.com",
+  projectId: "phong-thi-97252",
+  storageBucket: "phong-thi-97252.firebasestorage.app",
+  messagingSenderId: "943933218707",
+  appId: "1:943933218707:web:36732ad76aec1d4086d266"
+};
+// Project MỚI — điểm danh (dán giống hệt firebaseConfig trong index.html)
+const NEW_CONFIG = {
+  apiKey: "AIzaSyDyQElAWRv6pmZvbNkmqtU27WSGutxvw4g",
+  authDomain: "diem-c6654.firebaseapp.com",
+  projectId: "diem-c6654",
+  storageBucket: "diem-c6654.firebasestorage.app",
+  messagingSenderId: "1069499316966",
+  appId: "1:1069499316966:web:57683782b63a3d5fe45927"
+};
+
+const $ = s => document.querySelector(s);
+const logEl = $('#log');
+const log = (m, cls) => { if (logEl.classList.contains('muted')) { logEl.textContent = ''; logEl.classList.remove('muted'); }
+  const line = document.createElement('div'); line.textContent = m; if (cls) line.className = cls; logEl.appendChild(line); logEl.scrollTop = 1e9; };
+
+if (NEW_CONFIG.apiKey === 'DAN_VAO_DAY') {
+  document.querySelector('main').insertAdjacentHTML('afterbegin', '<div class="card err">Chưa dán cấu hình project mới vào NEW_CONFIG trong file này.</div>');
+  document.querySelectorAll('button').forEach(b => b.disabled = true);
+} else {
+  const oldApp = firebase.initializeApp(OLD_CONFIG, 'old');
+  const newApp = firebase.initializeApp(NEW_CONFIG, 'new');
+  const oldDb = oldApp.firestore(), newDb = newApp.firestore();
+  const ready = {old: false, new: false};
+
+  function wire(app, key) {
+    const auth = app.auth(), st = $('#s-' + key), btn = $('#b-' + key);
+    btn.onclick = async () => {
+      try { await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()); }
+      catch (e) { st.textContent = 'Lỗi: ' + e.message; st.className = 'st err'; }
+    };
+    auth.onAuthStateChanged(u => {
+      const okUser = u && (u.email || '').toLowerCase() === TEACHER_EMAIL;
+      ready[key] = !!okUser;
+      st.textContent = !u ? 'Chưa đăng nhập' : okUser ? '✓ ' + u.email : u.email + ' không phải tài khoản giáo viên';
+      st.className = 'st ' + (okUser ? 'ok' : u ? 'err' : '');
+      btn.textContent = okUser ? 'Đổi tài khoản' : 'Đăng nhập Google';
+      $('#b-go').disabled = !(ready.old && ready.new);
+    });
+  }
+  wire(oldApp, 'old'); wire(newApp, 'new');
+
+  async function writeAll(items) {             // items: [{path, data}]
+    for (let i = 0; i < items.length; i += 400) {
+      const b = newDb.batch();
+      items.slice(i, i + 400).forEach(it => b.set(newDb.doc(it.path), it.data));
+      await b.commit();
+    }
+  }
+
+  $('#b-go').onclick = async () => {
+    const btn = $('#b-go'); btn.disabled = true; logEl.textContent = ''; logEl.classList.remove('muted');
+    try {
+      log('Đang đọc dữ liệu ở project cũ…');
+      const classes = await oldDb.collection('attClasses').get();
+      if (classes.empty) { log('Không thấy lớp nào ở project cũ.', 'err'); btn.disabled = false; return; }
+      let nS = 0, nC = 0;
+      for (const c of classes.docs) {
+        const items = [{path: c.ref.path, data: c.data()}];
+        const sess = await c.ref.collection('sessions').get();
+        let cc = 0;
+        for (const s of sess.docs) {
+          items.push({path: s.ref.path, data: {...s.data(), open: false}});   // bản sao: đóng sẵn mọi buổi
+          const ch = await s.ref.collection('checkins').get();
+          ch.forEach(d => items.push({path: d.ref.path, data: d.data()}));
+          cc += ch.size;
+        }
+        await writeAll(items);
+        const v = await newDb.doc(c.ref.path).collection('sessions').get();
+        const ok = v.size === sess.size;
+        log(`${ok ? '✓' : '⚠'} ${c.data().name}: ${sess.size} buổi, ${cc} lượt điểm danh${ok ? '' : ' (kiểm tra lại: số buổi ở project mới là ' + v.size + ')'}`, ok ? 'ok' : 'err');
+        nS += sess.size; nC += cc;
+      }
+      log(`Xong: ${classes.size} lớp, ${nS} buổi, ${nC} lượt điểm danh đã sang project mới.`, 'ok');
+      log('Dữ liệu ở project cũ vẫn còn nguyên.');
+    } catch (e) {
+      console.error(e);
+      log('Lỗi: ' + e.message, 'err');
+      if (/permission/i.test(e.message)) log('Nếu lỗi khi ĐỌC: project cũ chưa có khối luật tạm cho phép đọc attClasses. Nếu lỗi khi GHI: project mới chưa dán firestore.rules.', 'err');
+    }
+    btn.disabled = false;
+  };
+}
+</script>
+</body>
+</html>
